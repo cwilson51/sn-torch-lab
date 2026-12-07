@@ -111,7 +111,7 @@ To ask Brine again without redoing the analysis, after a `--no-llm` run, a faile
 torch-lab analyze-traces hta-report/
 ```
 
-This sends `hta-report/prompt.md` exactly as written and rewrites `report.md` and `run.log` there. It is light enough to run on a login node. If a directory holds both traces and earlier output, you are asked which you mean; `--resume` or `--no-resume` answers in advance.
+This sends `hta-report/prompt.md` exactly as written, replaces `report.md` there and adds to `run.log`. It is light enough to run on a login node. If a directory holds both traces and earlier output, you are asked which you mean; `--resume` or `--no-resume` answers in advance.
 
 ## Caveat
 

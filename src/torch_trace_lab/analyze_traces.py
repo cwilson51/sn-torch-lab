@@ -23,8 +23,8 @@ trace layout (file names don't matter):
   Each run directory holds the trace file(s) of one run, one file per rank.
   resume:        torch-lab analyze-traces hta-report/      (earlier output: only redo Brine)
   Given a directory with an earlier run's bundle.json and prompt.md, the tool sends that
-  prompt.md to Brine again and rewrites report.md and run.log there. prompt.md is sent
-  exactly as written.
+  prompt.md to Brine again, replaces report.md there and adds to run.log. prompt.md is
+  sent exactly as written.
 
 Only aggregated tables are sent to SHARCNET Brine, never raw traces. Keep sensitive
 information (paths, usernames, job IDs, account names) out of --run-note text and

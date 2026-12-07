@@ -8,6 +8,7 @@ heavy, so a resume is fine on a login node.
 
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from torch_trace_lab.hta_llm import brine, report, sanitize
@@ -72,22 +73,34 @@ def may_have_traces(directory: Path) -> bool:
                for p in d.iterdir())
 
 
+def write_log(out: Path, log: Log, append: bool = False) -> None:
+    """Write run.log, or with ``append`` add to it, so a resume keeps the analysis's log."""
+    text = "\n".join(log.lines) + "\n"
+    path = out / "run.log"
+    if append and path.exists():
+        with path.open("a") as f:
+            f.write(text)
+    else:
+        path.write_text(text)
+
+
 def finish(b: dict, out: Path, log: Log, code: int, reason: str | None = None,
-           text: str | None = None, wrote: str = "report.md and run.log") -> int:
+           text: str | None = None, wrote: str = "report.md and run.log",
+           append_log: bool = False) -> int:
     """Write report.md (the LLM's text, or flags only with ``reason``) and run.log."""
     (out / "report.md").write_text(text if text is not None else report.flags_only(b, reason))
-    (out / "run.log").write_text("\n".join(log.lines) + "\n")
+    write_log(out, log, append_log)
     log.info(f"Wrote {wrote} to {out}")
     return code
 
 
 def ask_brine(b: dict, system: str, user: str, prompt_md: str, model: str | None,
               out: Path, log: Log, no_llm: bool = False,
-              wrote: str = "report.md and run.log") -> int:
+              wrote: str = "report.md and run.log", append_log: bool = False) -> int:
     """Stages 5-6: leak check, Brine call, report.md and run.log. On any problem a
     flags-only report is written and 1 is returned (the one failure rule, spec §4)."""
     def done(code: int, reason: str | None = None, text: str | None = None) -> int:
-        return finish(b, out, log, code, reason, text, wrote)
+        return finish(b, out, log, code, reason, text, wrote, append_log)
 
     if no_llm:
         for leak in sanitize.find_leaks(prompt_md):
@@ -123,15 +136,18 @@ def ask_brine(b: dict, system: str, user: str, prompt_md: str, model: str | None
 
 def run(directory: Path, model: str | None, log: Log | None = None) -> int:
     """Repeat stages 5-6 from the bundle.json and prompt.md in ``directory``, writing
-    report.md and run.log there."""
+    report.md there and adding to its run.log."""
     log = log or Log()
+    if (directory / "run.log").exists():  # a separator in run.log only, not on the terminal
+        stamp = datetime.now().isoformat(sep=" ", timespec="seconds")
+        log.lines.append(f"\n--- Resumed from the Brine step, {stamp} ---")
     log.info(f"Found bundle.json and prompt.md in {directory.name}/: resuming from the "
              "Brine step.")
     try:
         b = json.loads((directory / "bundle.json").read_text())
     except (OSError, ValueError) as e:
         log.error(f"bundle.json could not be read ({e}). Rerun the analysis on the traces.")
-        (directory / "run.log").write_text("\n".join(log.lines) + "\n")
+        write_log(directory, log, append=True)
         return 1
     if (directory / "report.md").exists():
         log.info("Replacing the existing report.md.")
@@ -140,5 +156,5 @@ def run(directory: Path, model: str | None, log: Log | None = None) -> int:
         system, user = split_prompt(prompt_md)
     except ValueError as e:
         log.error(str(e))
-        return finish(b, directory, log, 1, "prompt.md could not be read.")
-    return ask_brine(b, system, user, prompt_md, model, directory, log)
+        return finish(b, directory, log, 1, "prompt.md could not be read.", append_log=True)
+    return ask_brine(b, system, user, prompt_md, model, directory, log, append_log=True)

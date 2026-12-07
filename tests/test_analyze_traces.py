@@ -752,13 +752,18 @@ def test_resume_sends_prompt_md_as_written(monkeypatch, earlier, fake_brine, no_
     (earlier / "prompt.md").write_text(prompt.replace("# User prompt\n\n",
                                                       "# User prompt\n\nHAND EDIT\n"))
     bundle = (earlier / "bundle.json").read_text()
+    analysis_log = (earlier / "run.log").read_text()
     assert run(earlier) == 0
     assert "resuming from the Brine step" in capsys.readouterr().out
     messages = fake_brine.calls[1][2]["json"]["messages"]
     assert messages[1]["content"].startswith("HAND EDIT\n")
     assert messages[0]["content"] in prompt
     assert "LLM says hi" in (earlier / "report.md").read_text()
-    assert "Replacing the existing report.md" in (earlier / "run.log").read_text()
+    log = (earlier / "run.log").read_text()
+    assert log.startswith(analysis_log)  # the analysis's log is kept, the resume appended
+    resumed = log[len(analysis_log):]
+    assert "--- Resumed from the Brine step," in resumed
+    assert "Replacing the existing report.md" in resumed and "Brine answered" in resumed
     assert (earlier / "bundle.json").read_text() == bundle
 
 
