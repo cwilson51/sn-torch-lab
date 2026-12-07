@@ -105,6 +105,14 @@ torch-lab analyze-traces ./demo/example-traces/single-gpu
 
 The report is in `hta-report/report.md`. Its numbers come from `bundle.md`, so check them there, and open the traces in [Perfetto](https://ui.perfetto.dev) to confirm. Only aggregated tables and run facts are sent, never raw traces, paths or usernames; `prompt.md` shows exactly what was sent. If Brine can't be reached, you still get the flags-only report.
 
+To ask Brine again without redoing the analysis, after a `--no-llm` run, a failed call, or to try another `--model`, pass the output directory itself:
+
+```
+torch-lab analyze-traces hta-report/
+```
+
+This sends `hta-report/prompt.md` exactly as written and rewrites `report.md` and `run.log` there. It is light enough to run on a login node. If a directory holds both traces and earlier output, you are asked which you mean; `--resume` or `--no-resume` answers in advance.
+
 ## Caveat
 
 LLMs are not perfect oracles for PyTorch trace analysis: they can misread tables, overstate small differences or suggest fixes that don't apply to your code. This package is under development. The heuristics are incomplete and their thresholds still need tuning, so results may vary. Treat the report as a starting point and verify its claims in the traces.

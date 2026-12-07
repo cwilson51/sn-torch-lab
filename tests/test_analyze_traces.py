@@ -727,3 +727,133 @@ def test_single_gpu_throughput_has_no_total(two_runs, tmp_path):
     rows = json.loads((out / "bundle.json").read_text())["derived"]
     assert all(r["samples_per_s_per_gpu"] for r in rows)
     assert not any("samples_per_s_total" in r for r in rows)
+
+
+# Resume: a directory with an earlier run's bundle.json and prompt.md only redoes Brine.
+
+@pytest.fixture
+def earlier(two_runs, tmp_path):
+    """The output of an earlier --no-llm run, in its own directory."""
+    out = tmp_path / "hta-report"
+    assert run(two_runs / "serial", "--no-llm", "--output-dir", out) == 0
+    return out
+
+
+@pytest.fixture
+def no_analysis(monkeypatch):
+    """Fail the test if the traces are analyzed."""
+    monkeypatch.setattr(ingest, "ingest", lambda *a, **k: pytest.fail("traces were analyzed"))
+
+
+def test_resume_sends_prompt_md_as_written(monkeypatch, earlier, fake_brine, no_analysis,
+                                           capsys):
+    monkeypatch.setenv("BRINE_API_KEY", KEY)
+    prompt = (earlier / "prompt.md").read_text()
+    (earlier / "prompt.md").write_text(prompt.replace("# User prompt\n\n",
+                                                      "# User prompt\n\nHAND EDIT\n"))
+    bundle = (earlier / "bundle.json").read_text()
+    assert run(earlier) == 0
+    assert "resuming from the Brine step" in capsys.readouterr().out
+    messages = fake_brine.calls[1][2]["json"]["messages"]
+    assert messages[1]["content"].startswith("HAND EDIT\n")
+    assert messages[0]["content"] in prompt
+    assert "LLM says hi" in (earlier / "report.md").read_text()
+    assert "Replacing the existing report.md" in (earlier / "run.log").read_text()
+    assert (earlier / "bundle.json").read_text() == bundle
+
+
+def test_resume_brine_failure_writes_flags_only(monkeypatch, earlier, tmp_path, fake_brine,
+                                                no_analysis):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(brine.settings, "BRINE_KEY_FILE", str(tmp_path / "missing"))
+    assert run(earlier) == 1
+    report = (earlier / "report.md").read_text()
+    assert "flags only" in report and "no Brine API key" in report
+    assert fake_brine.calls == []
+
+
+def test_resume_leak_check_still_runs(monkeypatch, earlier, fake_brine):
+    monkeypatch.setenv("BRINE_API_KEY", KEY)
+    prompt = (earlier / "prompt.md").read_text()
+    (earlier / "prompt.md").write_text(prompt + "\nsee /home/someone/x\n")
+    assert run(earlier) == 1
+    assert "leak check" in (earlier / "report.md").read_text()
+    assert fake_brine.calls == []
+
+
+def test_resume_bad_prompt_md(earlier, fake_brine, capsys):
+    (earlier / "prompt.md").write_text("just text\n")
+    assert run(earlier) == 1
+    assert "# System prompt" in capsys.readouterr().err
+    assert "prompt.md could not be read" in (earlier / "report.md").read_text()
+
+
+def test_resume_allowed_on_login_node(monkeypatch, earlier, fake_brine):
+    monkeypatch.setenv("CC_CLUSTER", "nibi")
+    monkeypatch.setenv("BRINE_API_KEY", KEY)
+    assert run(earlier, "--model", "DeepSeek-V4-Flash-0731") == 0
+
+
+@pytest.mark.parametrize("args, flag", [
+    (["--top-n", "3"], "--top-n"), (["--no-llm"], "--no-llm"), (["--baseline", "x"], "--baseline"),
+    (["--run-note", "x"], "--run-note"), (["--diff-rank", "slowest"], "--diff-rank"),
+    (["--output-dir", "elsewhere"], "--output-dir"), (["--no-resume"], "--no-resume")])
+def test_resume_rejects_analysis_options(earlier, no_analysis, capsys, args, flag):
+    assert run(earlier, *args) == 2
+    assert flag in capsys.readouterr().err
+
+
+def test_resume_accepts_its_own_output_dir(monkeypatch, earlier, fake_brine):
+    monkeypatch.setenv("BRINE_API_KEY", KEY)
+    assert run(earlier, "--output-dir", earlier, "--resume") == 0
+
+
+def test_output_dir_mixed_with_runs_is_an_error(earlier, two_runs, no_analysis, capsys):
+    assert run(earlier, two_runs / "amp") == 2
+    assert "pass it on its own" in capsys.readouterr().err
+
+
+def test_resume_without_outputs_is_an_error(two_runs, no_analysis, capsys):
+    assert run(two_runs / "serial", "--resume") == 2
+    assert "no earlier output" in capsys.readouterr().err
+
+
+@pytest.fixture
+def run_with_output(two_runs):
+    """A run directory that also holds an earlier run's output (--output-dir my-run/)."""
+    directory = two_runs / "serial"
+    assert run(directory, "--no-llm", "--output-dir", directory) == 0
+    return directory
+
+
+def test_traces_and_output_without_terminal_is_an_error(run_with_output, no_analysis,
+                                                        monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    assert run(run_with_output) == 2
+    err = capsys.readouterr().err
+    assert "--resume" in err and "--no-resume" in err
+
+
+@pytest.mark.parametrize("answer, mode", [("", "resume"), ("y", "resume"), ("n", "analyze")])
+def test_traces_and_output_asks(run_with_output, monkeypatch, capsys, answer, mode):
+    from torch_trace_lab import analyze_traces
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    answers = iter(["maybe", answer])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    args = cli.build_parser().parse_args([CMD, str(run_with_output)])
+    assert analyze_traces.choose_mode(args) == mode
+    assert "Warning: answering n reruns the full analysis" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args, mode", [(["--resume"], "resume"), (["--no-resume"], "analyze"),
+                                        (["--top-n", "3"], "analyze")])
+def test_traces_and_output_decided_by_flags(run_with_output, monkeypatch, args, mode):
+    from torch_trace_lab import analyze_traces
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("asked"))
+    parsed = cli.build_parser().parse_args([CMD, str(run_with_output), *args])
+    assert analyze_traces.choose_mode(parsed) == mode
+
+
+def test_resume_with_analysis_option_is_an_error(run_with_output, no_analysis, capsys):
+    assert run(run_with_output, "--resume", "--top-n", "3") == 2
+    assert "--no-resume" in capsys.readouterr().err
